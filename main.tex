@@ -1,0 +1,1376 @@
+\documentclass[acmsmall,review,anonymous]{acmart}
+
+\usepackage{amsmath,amsthm}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+% ---------------- Macros ----------------
+\newcommand{\TODO}[1]{\textcolor{red}{\textbf{TODO:} #1}}
+\newcommand{\NOTE}[1]{\textcolor{blue}{\textbf{NOTE:} #1}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\botv}{\bot}
+
+\newtheorem{definition}{Definition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{conjecture}{Conjecture}
+\newtheorem{corollary}{Corollary}
+\newtheorem{remark}{Remark}
+\newtheorem{example}{Example}
+
+\title{Admissible Histories: A Common Semantic Core of Coordination and Non-Convex Optimization}
+
+\author{Joseph M. Hellerstein \\
+University of California, Berkeley \\
+Amazon Web Services}
+
+\date{\today}
+
+\begin{document}
+\begin{abstract}
+Problems of data visibility, release, and isolation—such as transaction commit,
+agreement, and coordination—are traditionally studied in the semantics of
+distributed systems and databases. By contrast, techniques for navigating
+non-convex and stochastic objectives—such as restarts, trust regions, line
+search, and Lyapunov arguments—are studied in optimization and learning.
+This paper argues that these bodies of work address the same underlying semantic
+problem: making irreversible decisions under partial, adversarially revealed
+information.
+
+We propose a unifying framework based on \emph{admissible histories}.
+A history summarizes the information revealed so far; admissibility
+characterizes when an irreversible action (commit, accept, deploy, stop)
+is safe with respect to a correctness or risk contract, for all worlds
+consistent with that information. From this perspective, coordination barriers,
+isolation levels, guarded release, projection, and restart mechanisms are all
+instances of the same operation: pruning epistemically unsafe histories.
+
+This viewpoint recasts classical impossibility results in distributed computing
+as failures of admissibility under worst-case revelation, and recasts
+optimization techniques as methods for restoring admissibility.
+We articulate core conjectures
+connecting approximate common knowledge, adversary weakening, and distributional
+monotonicity, and outline how ideas from distributed systems theory, database theory, and optimization can
+cross-pollinate.
+
+The paper is both a conceptual synthesis and a research roadmap, aimed at
+exposing a common semantic core underlying coordination and non-convex
+optimization.
+\end{abstract}
+
+\maketitle
+
+% \tableofcontents
+
+% ============================================================
+\section{Introduction}
+
+At first glance, transaction isolation and non-convex optimization appear to
+address unrelated problems. One concerns visibility, consistency, and agreement
+over shared data; the other concerns descent, restarts, and convergence in noisy
+objective landscapes. Yet both fields repeatedly confront the same semantic
+question:
+
+\begin{quote}
+\emph{When is it safe to take an irreversible action, given only partial
+information?}
+\end{quote}
+
+In a database or distributed system, the action may be to commit a transaction,
+return a value, or declare agreement. In optimization or learning, it may be to
+accept a step, deploy a model, or terminate a run. In all cases, correctness is
+defined relative to facts that are not directly observable, and information is
+revealed gradually—often under adversarial or worst-case assumptions.
+
+This paper argues that techniques traditionally viewed as \emph{coordination
+mechanisms}—such as isolation levels and synchronization—and techniques
+traditionally viewed as \emph{optimization machinery}—such as line search,
+projection, restarts, and stochastic descent—are instances of the same semantic
+phenomenon. They restrict or reshape the space of possible information
+histories so that irreversible actions become safe.
+
+\paragraph{Thesis and why this matters.}
+Correctness failures arise when a system enters an \emph{epistemic admissibility trap}---an
+information state that mixes worlds requiring different irreversible actions, yet admits no safe
+refinement. Coordination and algorithmic gating mechanisms operate by \emph{pruning} such
+epistemically dangerous histories until admissibility is restored. We call a history
+\emph{admissible} if taking the action there is safe under all adversarially consistent
+interpretations; isolation, guarded release, projection, and restarts act by pruning
+inadmissible histories. Database theory has long studied monotonicity, visibility, and
+information flow as semantic properties of computation, while optimization has independently
+developed a rich toolkit for enforcing progress and safety under uncertainty. Seen this way,
+classical impossibility results (e.g., coordinated attack, FLP-style arguments) and classical
+convergence arguments (e.g., Lyapunov descent, supermartingales, optional stopping) become dual
+statements about monotonicity: whether progress or safety is preserved under all admissible
+extensions of a history.
+
+\paragraph{What becomes actionable.}
+Beyond unification, admissible histories provide a reusable design recipe:
+(i) choose an irreversible action and a risk/safety contract,
+(ii) identify the corresponding admissibility boundary in information-state space,
+and (iii) implement a minimal pruning mechanism (certificate, barrier, rejection rule, restart) that prevents crossing the boundary.
+In classical sequential settings this reduces to familiar optimal stopping and sequential testing rules;
+in distributed settings it reduces to familiar certification mechanisms (e.g., quorum-style evidence) that enforce the same admissibility constraints.
+
+\paragraph{Contributions.}
+The paper makes four contributions aimed at a database-theory audience:
+\begin{enumerate}[leftmargin=*]
+  \item We introduce \emph{admissible histories} as a semantic abstraction for irreversible decisions under partial information.
+  \item We prove a deterministic \emph{indistinguishability lemma} (an admissibility-trap theorem) showing that when the knowledge set at a history mixes safe and unsafe worlds that no reachable refinement can separate, any always-decide strategy must prune histories or violate its safety contract.
+  \item We connect CALM-style monotonicity, Lyapunov descent, and supermartingale arguments as instances of order preservation on information states, and we instantiate the admissibility-trap lemma in three worked exemplars: (I) an abstract ``epistemic atom'' for irreversible acceptance, (II) monotone queries vs. stratified negation and FLP-style coordination, and (III) optimization gating mechanisms such as line search, restarts, and supermartingale stopping.
+  \item We articulate conjectures and translation patterns suggested by these exemplars, pointing to new transfers of ideas between database theory, distributed computing, and optimization.
+\end{enumerate}
+
+Our goal is not a universal model, but a shared semantic invariant that clarifies why similar mechanisms recur—and how insights from one area can generate new results in another.
+
+At the center of the paper is a single semantic obstacle—the epistemic admissibility trap formalized by Lemma~\ref{lem:indist-schema} and Theorem~\ref{thm:epistemic-necessity-quotient} in Exemplar~I; all subsequent results can be read as instantiations of this obstacle in different substrates.
+
+\section{Positioning and Related Work}
+\label{sec:related}
+
+This paper is a semantics paper in the database-theory tradition. Its
+contribution is a semantic invariant---admissibility---that cuts across
+isolation, monotonicity, and convergence arguments in both data systems and
+non-convex optimization, exposing a common structure behind coordination and
+gating mechanisms. CALM characterizes when outputs are monotone in inputs;
+admissibility characterizes when irreversible actions are safe under partial
+information and irreversibility. The two coincide in purely monotone settings, but admissibility
+strictly generalizes CALM by accounting for epistemic uncertainty and
+irreversibility.
+
+\paragraph{Coordination, monotonicity, and database semantics.}
+Our treatment builds on work in database theory and distributed computing that
+emphasizes monotonicity, information growth, and visibility
+(e.g., CALM-style results~\cite{hellerstein2010calm,hellerstein2020keeping,ameloot2013relational,ameloot2016weaker,zinn2012weak}, isolation semantics, and impossibility
+based on indistinguishability~\cite{halpern1990knowledge}). Unlike epistemic
+logics that reason about agents' knowledge, admissible histories operate
+directly on information states induced by observations, avoiding modal
+operators while retaining indistinguishability as the primitive semantic
+object. Similarly, while trace-based semantics reason about sets of
+executions, admissibility characterizes which equivalence classes of traces are
+safe decision points. The key move is to abstract away from agents and
+schedules and instead reason directly about information states and their
+refinement, treating coordination as a semantic response to non-monotonic
+admissibility conditions.
+
+\paragraph{Distributed computing and impossibility results.}
+Classical results such as coordinated attack and FLP~\cite{fischer1985impossibility} characterize limits of
+agreement under worst-case adversaries. We recast their conclusions as
+statements about the existence of information states that cannot be refined
+without restricting admissible histories, highlighting adversary strength as a
+semantic parameter and suggesting principled ways to interpolate between
+worst-case and distributional models.
+
+\paragraph{Optimization, learning, and stochastic processes.}
+Optimization and learning theory provide a rich vocabulary---Lyapunov
+functions, supermartingales, and optional
+stopping~\cite{bertsekas1989parallel,doob1953stochastic}---for reasoning about progress and safety
+under uncertainty. On this side, admissibility is closely related to
+sequential decision theory, including optimal stopping, sequential testing,
+bandits, and safe exploration. 
+Lock-free stochastic methods such as Hogwild!~\cite{niu2011hogwild} and its refinements---most
+notably Buckwild~\cite{desa2015buckwild}, which makes explicit the tradeoff between delayed
+visibility and safe descent---already hint at a deeper connection between asynchrony, information
+exposure, and admissibility-preserving progress.
+We argue that these
+techniques can be viewed as instantiating the same admissibility-preserving
+monotonicity patterns studied in database and distributed semantics, with line
+search, projection, restarts, and asynchronous updates playing the role of
+epistemic pruning. We do not propose a formal optimization semantics here;
+rather, we show that standard optimization analyses implicitly enforce such
+admissibility-preserving conditions.
+
+\paragraph{What is new.}
+The novelty is a unifying semantic lens that explains why coordination and
+non-convex optimization require structurally similar mechanisms. It clarifies the
+role of adversaries, distributional assumptions, and representation choices
+across domains, and opens avenues for transferring results between database
+theory, distributed systems theory, and optimization.
+
+
+% ============================================================
+\section{Epistemic admissibility: a high-ground model}
+\label{sec:highground}
+
+We begin from a minimal abstraction that avoids committing to agents, messages, or concurrency.
+Unlike epistemic logics that reason about agents' beliefs, admissible histories are defined directly over sets of possible worlds induced by partial observation, allowing us to express safety and convergence conditions without committing to agent models, modal operators, or fixed epistemic axioms.
+
+\subsection{Worlds, histories, and knowledge}
+
+Let $\Omega$ be a set of possible world states.
+A world $\omega \in \Omega$ represents the ground truth relevant to correctness.
+
+A \emph{history} $H$ is a finite sequence of revealed observations. Each history
+induces a \emph{knowledge set}
+\[
+\Omega(H) \subseteq \Omega,
+\]
+consisting of all worlds consistent with the observations in $H$.
+
+Histories are partially ordered by extension: $H_1 \preceq_h H_2$ if $H_2$
+extends $H_1$ with additional observations. Then knowledge refines along
+histories: $\Omega(H_2) \subseteq \Omega(H_1)$.
+
+We will repeatedly return to two minimal running examples, one from each
+community we hope to serve.
+
+\begin{example}[Running example A: replicated register]
+Consider a simple replicated register implemented by a set of processes over
+an asynchronous, reliable message-passing network with crash failures.
+A world $\omega$ fixes which processes crash, which writes occur (and with which values),
+and which messages are eventually delivered.
+A history $H$ records the finite prefix of local observations seen so far; $\Omega(H)$
+is the set of global executions consistent with those local views.
+A safety contract might require that any decision to \emph{accept} a register value be
+linearizable with respect to a sequential specification.
+\end{example}
+
+\begin{example}[Running example B: gradient descent deployment]
+Consider deploying a model trained by gradient descent on a non-convex loss.
+A world $\omega$ fixes the objective landscape, the data distribution, and initialization.
+An observation is a gradient/loss evaluation or a validation metric.
+A history $H$ records the finite sequence of such observations; $\Omega(H)$ collects all
+worlds whose gradients/metrics could have produced the observed sequence.
+A safety contract might require that deploying the current model keep some risk metric
+below a tolerance $\delta$ with high probability.
+\end{example}
+
+\subsection{Adversarial revelation and reachability}
+
+An adversary controls which observations are revealed and when, subject to a
+\emph{revelation model} (noise bounds, sampling constraints, causality).
+Crucially, the adversary may delay or withhold informative observations without
+falsifying them.
+
+Formally, a revelation model induces a transition relation on histories,
+written $H \xrightarrow{\alpha} H'$ for allowed extensions, and hence a
+transition relation on information states $[H] \to [H']$ via the quotient of
+decision-equivalence (\S\ref{sec:dict}). A history $H'$ is
+\emph{reachable} from $H$ if there exists a finite path $H = H_0
+\xrightarrow{\alpha_1} H_1 \xrightarrow{\alpha_2} \cdots
+\xrightarrow{\alpha_k} H_k = H'$ of such transitions; likewise $[H']$ is
+reachable from $[H]$ if it arises from a reachable $H'$.
+
+This adversary subsumes asynchronous scheduling, delayed metrics, partial
+sampling, and missing data. We exclude Byzantine-style adversaries that corrupt observations or ground
+truth; our focus is on epistemic limitations arising purely from delayed,
+partial, or selectively revealed information.
+
+% ============================================================
+\section{Irreversible actions, risk, and admissibility}
+\label{sec:admissibility}
+
+At some point, the system may take an \emph{irreversible action} $a$: accept, commit, deploy, stop, publish, allocate, trigger.
+
+Correctness is specified by a safety contract relating actions to worlds. Let
+$\Omega_{\mathsf{bad}} \subseteq \Omega$ denote the set of worlds in which
+taking $a$ would violate the contract; we call $\omega$ \emph{safe} for $a$ if
+$\omega \notin \Omega_{\mathsf{bad}}$ and \emph{unsafe} otherwise. In the
+stochastic setting we express a risk bound as
+\[
+\Prob_{\omega \sim \pi}\big[ a \text{ taken and } \omega \in \Omega_{\mathsf{bad}} \big] \le \delta,
+\]
+where $\pi$ is a prior or induced distribution over worlds and $\delta$ is a risk tolerance.
+
+To account for partial information, we consider at each history $H$ the set $\Pi(H)$ of all world distributions consistent with the knowledge set $\Omega(H)$ and the adversary model.
+
+\begin{definition}[Epistemic admissibility]
+A history $H$ is \emph{admissible} for irreversible action $a$ if taking $a$ at $H$
+satisfies the safety contract in worst case over consistent distributions:
+\[
+\sup_{\pi \in \Pi(H)} \Prob_{\omega \sim \pi}\big[ \omega \in \Omega_{\mathsf{bad}} \big] \le \delta.
+\]
+\end{definition}
+
+% ============================================================
+\section{The epistemic necessity of pruning}
+\label{sec:necessity}
+
+Having fixed the high-ground model of worlds, histories, and admissibility, we now ask when pruning is not just useful but \\emph{necessary}.
+The obstacle is epistemic, not mechanical. When unsafe worlds cannot be ruled out, correctness requires restricting how future information is revealed. Coordination, synchronization, waiting, batching, projection, and restarts are all ways to effect such pruning.
+
+In this section we summarize the general pattern formally. We first state a
+high-level conjecture that captures situations where ``no more information can help''
+in terms of knowledge sets. Readers from distributed systems and database theory can think of this as an
+abstract template behind FLP-style impossibility and necessity-of-coordination
+arguments: once all admissible schedules preserve an admissibility trap that
+mixes safe and unsafe worlds, something structural has to give.
+
+\begin{conjecture}[Epistemic necessity of irreversible action]
+Consider a system operating under adversarial revelation, with an irreversible
+action subject to a probabilistic safety contract. Suppose there exists a
+history $H$ such that
+\begin{enumerate}[leftmargin=*]
+  \item $\Omega(H)$ contains both safe and unsafe worlds for $a$ (that is,
+    $\Omega(H) \cap \Omega_{\mathsf{bad}} \neq \varnothing$ and
+    $\Omega(H) \setminus \Omega_{\mathsf{bad}} \neq \varnothing$); and
+  \item for every history $H'$ reachable from $H$ under the revelation model,
+    we have $\Omega(H') = \Omega(H)$.
+\end{enumerate}
+Then no strategy can guarantee the safety contract without pruning reachable
+histories.
+\end{conjecture}
+
+We now give a
+reusable indistinguishability schema that explains why, in any such situation,
+an always-decide strategy must either violate the safety contract or prune
+histories. The exemplars in later sections are concrete instantiations of this
+schema.
+
+At its core, admissibility is a possibility-based notion: an action is unsafe
+if there exists a consistent world in which it violates the contract.
+Probability enters only as a controlled relaxation of this criterion, enabling
+graded admissibility under weakened adversaries. Importantly, admissibility is
+not vacuous: a strategy may satisfy a safety contract under a fixed schedule or
+distribution while failing admissibility because it relies on epistemic
+distinctions that no adversarially consistent refinement can justify.
+
+\begin{lemma}[Indistinguishability obstacle schema]
+\label{lem:indist-schema}
+Let $H$ be a history and suppose there exist worlds $\omega_1,\omega_2 \in
+\Omega(H)$ such that:
+\begin{enumerate}[leftmargin=*]
+  \item $\omega_1$ is safe for action $a$ and $\omega_2$ is unsafe for $a$
+    (equivalently, $\omega_1 \notin \Omega_{\mathsf{bad}}$ and
+    $\omega_2 \in \Omega_{\mathsf{bad}}$); and
+  \item no extension $H'$ of $H$ allowed by the revelation model separates
+    $\omega_1$ from $\omega_2$, in the sense that either both remain in
+    $\Omega(H')$ or both are excluded.
+\end{enumerate}
+Then any strategy that is required to eventually decide between taking $a$ and
+not taking $a$ on all admissible runs must violate the safety contract unless
+it prunes histories so that some runs never reach $H$.
+\end{lemma}
+
+\begin{proof}[Proof sketch]
+Consider any strategy that, on all admissible runs, eventually decides between
+taking $a$ and not taking $a$. Because $\omega_1$ and $\omega_2$ remain
+indistinguishable along every allowed extension of $H$, the adversary can
+arrange two admissible runs with the same revealed history $H$ but occurring in
+worlds $\omega_1$ and $\omega_2$. At $H$ the strategy must choose a single
+action based only on the history. If it chooses to take $a$, the run in world
+  $\omega_2$ violates the safety contract; if it chooses not to take $a$, the
+  adversary can keep the system in histories indistinguishable from $H$ forever.
+  This violates eventual decision in world $\omega_1$. The only way to avoid both
+failures is to ensure that at least one of these runs never reaches $H$ at all,
+i.e., to prune some histories in advance.
+\end{proof}
+
+Conceptually, the conjecture identifies when the knowledge-refinement process
+has reached a fixed point at a history $H$ that still mixes safe and unsafe
+worlds. The lemma then supplies the engine: whenever two such worlds remain
+indistinguishable at $H$, any strategy that insists on eventually deciding
+between $a$ and $\neg a$ must sometimes pick the wrong action. The only way
+out is to change which histories remain admissible---precisely what
+coordination barriers, revelation policies, and restart mechanisms do in the
+exemplars that follow.
+
+% ============================================================
+\section{A dictionary: information, progress, and monotonicity}
+\label{sec:dict}
+
+This section is expository and introduces the common vocabulary used in later exemplars: it serves as a cross-community
+dictionary and introduces two notions used repeatedly later: admissibility traps (\S\ref{sec:saddles}) and
+distributional monotonicity via supermartingales (\S\ref{sec:supermartingale}). Among the notions introduced here,
+admissibility and admissibility traps are formal objects used later in proofs; the remaining terminology (e.g.,
+epistemic budget) is intended as explanatory scaffolding rather than additional formal machinery.
+
+The same words---\emph{monotone}, \emph{progress}, \emph{safe}, \emph{descent}---show up in distributed systems theory, database theory, and optimization, but mean different things on the surface.
+Table~\ref{tab:dictionary} collects the core correspondences at a glance; this
+section then puts them on a single page (metaphorically), in a form we will
+reuse in the exemplars.
+
+\begin{table}[h]
+  \centering
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Concept & Distributed/DB theory reading & Optimization reading \\
+    \midrule
+    World $\omega$ & System behavior / schedule / failures & Data-generating process / loss landscape \\
+    History $H$ & Partial execution / visible events & Observed samples, gradients, metrics \\
+    Info state $[H]$ & View / snapshot / local state & Sufficient statistics / iterate + logs \\
+    Monotonicity & CALM: outputs monotone in inputs & Lyapunov: potential non-increasing \\
+    Safe / admissible & Correct under all schedules & Risk below bound under all models in $\Pi(H)$ \\
+    Pruning & Coordination, isolation, barriers & Restarts, trust regions, projection, early stopping \\
+    Adversary & Scheduler, failure pattern, message delays & Noise process, worst-case environment \\
+    Revelation policy & Consistency / isolation / visibility rules & Logging / evaluation / deployment protocol \\
+    \bottomrule
+  \end{tabular}
+  \caption{A quick dictionary between distributed-systems/database theory and optimization terminology used throughout the paper.}
+  \label{tab:dictionary}
+\end{table}
+
+\subsection{Information states, refinement, and monotonicity}
+
+An \emph{observation channel} is a function $o:\Omega\to\mathcal{O}$, and a
+history can be written as $H=((o_1,v_1),\ldots,(o_k,v_k))$. The induced
+knowledge set is
+\[
+  \Omega(H)=\{\omega\in\Omega \mid o_i(\omega)=v_i\ \forall i\}.
+\]
+
+Two histories are \emph{decision-equivalent} if they induce the same knowledge
+set $\Omega(H)$; an \emph{information state} is an equivalence class $[H]$
+under this relation. Information states are partially ordered by refinement:
+\[
+[H_1] \preceq_{\mathrm{ref}} [H_2] \quad \text{iff} \quad \Omega(H_2)\subseteq \Omega(H_1),
+\]
+i.e., $[H_2]$ knows at least as much as $[H_1]$.
+
+Two monotonicities appear repeatedly:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Coordination-criterion monotonicity (CALM-style):} a mapping from histories to outputs is monotone w.r.t.\ history extension / refinement. When it fails, coordination is needed to keep ``bad'' histories unreachable.
+  \item \textbf{Descent monotonicity (optimization/Lyapunov):} an update rule makes a potential $V$ (often $f$) decrease along time.
+\end{itemize}
+
+They meet once we observe that \emph{both} are statements about order-preservation under a chosen preorder. Let $V$ be a
+functional on information states (or on distributions consistent with them). Think of $V([H])$ as ``risk'', ``potential'', or
+``distance to safety'', and define a preorder by
+\[
+  [H_1] \preceq_V [H_2] \quad \text{iff} \quad V([H_1]) \ge V([H_2]).
+\]
+Then \emph{monotone progress} is exactly: system transitions move forward in $\preceq_V$.
+
+\begin{remark}[Why this helps]
+In concurrency control and distributed systems, the adversary controls which information states become reachable; coordination is one way to restrict
+reachability to an upper set of ``good'' states. In optimization, line search / trust regions / projection similarly restrict
+transitions so that $V$ does not increase. \S\ref{sec:saddles} returns to points where this order-preserving view
+breaks down, identifying them as admissibility traps aligned with saddle points and non-monotone strata.
+\end{remark}
+
+\subsection{Distributional monotonicity and supermartingales}
+\label{sec:supermartingale}
+
+Let $(\mathcal{F}_t)$ be the filtration generated by revealed observations up to time $t$.
+A process $(V_t)$ is a \emph{supermartingale} if
+\[
+  \E[ V_{t+1} \mid \mathcal{F}_t ] \le V_t \quad \text{a.s.}
+\]
+This is distributional monotonicity: risk may fluctuate step to step, but on
+average it does not increase, a perspective instantiated in Exemplar~III.
+
+A more formal connection between admissibility, supermartingale descent, 
+and stopping rules---showing that admissible stopping policies correspond to
+supermartingales---respecting pruning of information states—is sketched in
+Appendix~\ref{app:sprt}.
+
+
+\subsection{Non-monotonic boundaries, saddle points, and admissibility traps}
+\label{sec:saddles}
+
+Both database-theoretic monotonic deduction and optimization-style descent rely on a
+shared structural assumption: that there exists a local notion of progress that
+is preserved under admissible extensions of the current information state.
+When this assumption fails, progress stalls unless the system changes the space
+of admissible histories.
+
+\paragraph{Saddle points as non-monotonic boundaries.}
+In non-convex optimization, a saddle point is a location where every local
+direction of movement admits both ascent and descent. No purely local rule can
+guarantee improvement. From the admissible-histories perspective, a saddle point
+corresponds to an information state $[H]$ whose continuations include both safe
+or improving outcomes and unsafe or worsening ones, and for which no refinement
+is possible without altering the observation or exploration policy.
+
+This is exactly the epistemic configuration identified in
+Lemma~\ref{lem:indist-schema}: distinct worlds requiring different actions remain
+indistinguishable.
+
+For later reference, we call such an information state an \emph{admissibility
+trap}: the knowledge set $\Omega(H)$ mixes worlds that require different
+actions for safety, and no allowed refinement separates them.
+
+\paragraph{Non-monotone stratum boundaries.}
+In logic programming and database theory, non-monotonicity arises when a
+predicate’s truth value can flip as new information arrives. Stratification
+resolves this by imposing a global order on deductions, preventing cycles
+through non-monotone dependencies and ensuring that negation is only evaluated
+at information states sealed for lower strata (Definition~\ref{def:sealed-stratum}).
+
+Geometrically, this is the same phenomenon as a saddle: a boundary across which
+local reasoning is not safe. Stratification prevents the computation from
+oscillating across such boundaries by forcing deductions to proceed layer by
+layer.
+
+From this perspective, gradient descent corresponds to monotone deduction
+within a basin; saddle points correspond to admissibility traps with no locally
+justifiable safe move; and random restarts, representation changes, and
+stratification all act by pruning or restructuring admissible histories to
+restore progress.
+
+Saddle points and non-monotone strata are not pathologies of their respective
+fields; they are manifestations of the same admissibility trap: a configuration
+where the available information is insufficient to certify any locally
+admissible action.
+
+\subsection{Multiversion admissibility: deferring commitment to a history}
+\label{sec:mv-admissibility}
+
+A central idea in database systems is that progress need not require early
+commitment to a single execution history. Multiversion concurrency control
+(MVCC), and multiversion timestamp ordering (MVTO) in particular, achieve high
+concurrency by maintaining multiple consistent versions of state and deferring
+the choice of serialization until sufficient information is available.
+Multiversion timestamp ordering can be understood as deferring epistemic
+commitment by materializing multiple admissible histories in parallel,
+resolving the choice only when sufficient information is available. Abort is
+required only when no consistent serialization remains possible. We do not
+propose a new multiversion optimization algorithm here; the goal is to expose a
+semantic design space suggested by admissible histories.
+
+From the admissible-histories perspective~\cite{bernstein1987concurrency}, this is a semantic strategy for
+managing epistemic uncertainty. When the information revealed so far does not
+justify an irreversible decision, MVTO preserves multiple admissible futures
+rather than prematurely collapsing to a single history at an admissibility trap.
+
+For optimization, the same pattern suggests maintaining multiple consistent
+``versions'' of state (candidate iterates or models) and deferring commitment
+to a single trajectory until sufficient evidence accumulates. This resembles
+population-based and particle-style methods, but here the point is semantic:
+multiversioning plays the role of a revelation policy that postpones
+irreversible choice.
+
+\paragraph{Multiversion information states.}
+Recall that an information state $[H]$ represents a knowledge set $\Omega(H)$.
+In a multiversion setting, we instead maintain a finite set
+\[
+\mathcal{I}_t = \{ [H_t^{(1)}], [H_t^{(2)}], \ldots, [H_t^{(k)}] \},
+\]
+corresponding to distinct but mutually consistent interpretations of the
+observations so far. Each element of $\mathcal{I}_t$ is locally admissible: none
+has yet been shown to violate the safety contract.
+
+The key point is that admissibility is preserved \emph{collectively}, even when
+no single history can yet be safely selected.
+
+\paragraph{Commit as epistemic collapse.}
+In MVTO, a transaction commits when it can be assigned a timestamp consistent
+with all observed dependencies. Semantically, this is the moment at which all
+but one candidate history become inadmissible.
+
+Abstractly, commit is a pruning operator
+\[
+\mathsf{Commit}: \mathcal{I}_t \rightarrow [H_{t+1}],
+\]
+defined only when collapsing to $[H_{t+1}]$ preserves admissibility:
+\[
+\sup_{\pi \in \Pi(H_{t+1})}
+\Prob_{\omega \sim \pi}[\omega \in \Omega_{\mathsf{bad}}] \le \delta.
+\]
+When no such collapse is possible, correctness requires retaining multiple
+versions rather than guessing.
+
+\paragraph{Optimization analogue: deferred acceptance under uncertainty.}
+Non-convex optimization algorithms typically commit eagerly to a single iterate,
+discarding alternatives at each step. From the admissible-histories viewpoint,
+this corresponds to single-version execution under epistemic uncertainty.
+
+An MVTO-inspired alternative maintains a bounded set of candidate states
+\[
+\mathcal{V}_t = \{ x_t^{(1)}, \ldots, x_t^{(k)} \},
+\]
+each representing a speculative continuation consistent with the observations
+to date (e.g., noisy gradients, minibatches, perturbations). Updates generate
+successors of each version; evaluation and validation act as admissibility tests.
+A step is accepted only when admissibility considerations rule out all but one
+candidate.
+
+Seen this way, random restarts, line search / trust regions, and early stopping
+or deployment gates can all be read as multiversion-style mechanisms: they
+maintain multiple speculative histories, test admissibility, and collapse to a
+single version only when distributional safety can be certified.
+
+The distinction from naive parallel trials is semantic rather than operational:
+versions persist precisely because no admissible collapse is yet justified.
+
+\paragraph{Abort, retry, and restart.}
+In transactional systems, abort-and-retry occurs when no consistent
+serialization is possible. In optimization, restart plays the same role: it
+abandons information states that cannot be refined to admissibility under the
+current revelation policy.
+
+Thus abort, retry, restart, annealing, and representation change are instances
+of the same operation: discarding an epistemic state whose continuations cannot
+support a safe irreversible decision.
+
+\paragraph{Connection to CALM.}
+CALM-style results explain when coordination or waiting is necessary to preserve
+monotonicity. Multiversion admissibility explains how progress can occur without
+waiting, by postponing commitment to a single history. Both are responses to the
+same underlying phenomenon: the absence of a monotone, admissibility-preserving
+map from histories to decisions.
+
+Viewed this way, techniques such as random restarts, population-based methods,
+and parallel speculative descent can be understood as multiversion execution
+under epistemic uncertainty. The key distinction from naive parallel trials is
+semantic rather than operational: versions persist precisely because no
+admissible collapse is yet justified.
+
+For PODS readers, this reframes MVTO not as a performance optimization but as a
+semantic mechanism for managing epistemic risk. For optimization, it suggests
+that deferring commitment—rather than enforcing early convergence—may be a
+first-class design principle for robustness in non-convex settings.
+
+
+\subsection*{Epistemic budget and information efficiency}
+\label{sec:epistemic-budget}
+
+So far, our analysis has focused on \emph{necessity}: when irreversible decisions require pruning
+histories to be admissible. This framing also raises an efficiency question: how should limited
+epistemic effort be allocated to avoid or escape admissibility traps most effectively? Waiting,
+restarting, multiversioning, and exploratory steps all consume epistemic budget by refining or
+resetting $\Omega(H)$. Understanding \emph{epistemically efficient} computation---for example,
+minimizing expected time or sample cost to reach admissible acceptance under a given adversary---
+appears to be a natural next step.
+
+% ============================================================
+\section{Coordination and Optimization as Admissibility Enforcement}
+\label{sec:policies}
+
+This section makes the unification explicit. Mechanisms traditionally viewed as
+\emph{coordination} in distributed systems and databases, and mechanisms
+traditionally viewed as \emph{algorithmic safeguards} in optimization, all play
+the same semantic role: they restrict which information states are reachable so
+that irreversible actions occur only at admissible histories. From the
+admissible-histories perspective, isolation levels, barriers, snapshots,
+quorums, line search, trust regions, projection, and restarts are instances of
+\emph{admissibility enforcement}: policies that prune epistemically dangerous
+histories or prevent transitions that would violate monotonicity with respect
+to a chosen safety or progress order.
+
+\begin{definition}[Revelation policy]
+A revelation policy constrains which observations may be revealed at each history extension.
+\end{definition}
+
+\begin{remark}
+Revelation policies do not ``solve'' uncertainty; they reshape it: they can delay action until uncertainty collapses, enforce a consistent view (a cut), or certify that enough independent evidence has been obtained, via mechanisms such as snapshots, quorum certificates, or guarded observations.
+\end{remark}
+
+% ============================================================
+\section{Main exemplars}
+\label{sec:exemplars}
+
+This section instantiates the epistemic atom identified in \S\ref{sec:highground} and made precise by
+Lemma~\ref{lem:indist-schema} and Theorem~\ref{thm:epistemic-necessity-quotient}. Exemplar~I isolates the abstract
+admissibility trap in substrate-agnostic form; Exemplars~II and~III then show how the same obstacle reappears in
+query evaluation and distributed coordination, and in optimization gating mechanisms, respectively.
+
+% ------------------------------------------------------------
+\subsection{Exemplar I: the epistemic atom}
+\label{sec:exemplar-I}
+
+This exemplar is intentionally substrate-agnostic: a single irreversible acceptance decision under uncertainty.
+We isolate the semantic object that both distributed coordination and non-convex optimization share: \emph{when is it admissible to say ``accept'' given what is (and is not) known?}
+
+Let $\mathcal{I}$ be the set of reachable information states.
+Let $\mathcal{A}=\{\mathsf{Accept},\mathsf{Reject}\}$.
+
+\begin{definition}[Strategy]
+A (deterministic) strategy is a function $\sigma:\mathcal{I}\to\mathcal{A}$.
+\end{definition}
+
+\begin{definition}[Pruning policy]
+A pruning policy is a subset $\mathcal{I}_{\mathsf{adm}}\subseteq \mathcal{I}$ of information states that are allowed to occur, closed under predecessors.
+\end{definition}
+
+\begin{definition}[Admissibility for acceptance]
+An information state $[H]$ is \emph{admissible for acceptance} if
+\[
+\sup_{\pi \in \Pi(H)} \Prob_{\omega \sim \pi}\big[\omega \in \Omega_{\mathsf{bad}}\big]\le \delta.
+\]
+\end{definition}
+
+\begin{theorem}[Epistemic necessity of pruning (quotient form)]
+\label{thm:epistemic-necessity-quotient}
+Let $[H]$ be an information state such that:
+\begin{enumerate}[leftmargin=*]
+  \item $\Omega(H)$ contains both safe and unsafe worlds; and
+  \item for all information states $[H']$ reachable from $[H]$ under the revelation model, $\Omega(H')=\Omega(H)$.
+\end{enumerate}
+Then no strategy that ever chooses $\mathsf{Accept}$ in information state $[H]$ can satisfy the safety contract without pruning information states.
+\end{theorem}
+
+\begin{remark}[What this buys us]
+Theorem~\ref{thm:epistemic-necessity-quotient} is the single ``hinge'' that both communities can reuse:
+it turns coordination questions and non-convex-gating questions into the same shape: \emph{identify information states where refinement is impossible but decisions differ.}
+\end{remark}
+
+Concretely, the lemma in \S\ref{sec:necessity} gives an indistinguishability obstacle at the level of worlds and histories; Theorem~\ref{thm:epistemic-necessity-quotient} is its quotient form at the level of information states.
+To ``instantiate the atom'' in any domain, one simply needs to:
+\begin{enumerate}[leftmargin=*]
+  \item specify worlds, histories, and the revelation model;
+  \item identify a safety contract and the corresponding unsafe worlds $\Omega_{\mathsf{bad}}$; and
+  \item exhibit an information state $[H]$ where $\Omega(H)$ mixes safe and unsafe worlds but the revelation model cannot refine away this ambiguity.
+\end{enumerate}
+The exemplars below follow exactly this recipe.
+
+\paragraph{Exemplar I takeaways.}
+\begin{itemize}[leftmargin=*]
+  \item The core obstacle is \emph{epistemic}: an information state that mixes safe and unsafe worlds but cannot be refined by any allowed revelation.
+  \item Any always-decide strategy facing such a state must either violate the safety contract or prune away some runs, a pattern instantiated by all later exemplars in queries, coordination, and optimization.
+\end{itemize}
+
+% ------------------------------------------------------------
+\subsection{Exemplar II: monotone queries, stratified negation, and coordination}
+\label{sec:exemplar-II}
+
+Here we instantiate the atom in a database-theory-native setting: query evaluation under
+asynchronous, adversarial revelation of base facts. This setting makes concrete
+the CALM slogan that monotone queries do not require coordination, while
+queries with negation do.
+
+\subsubsection{Monotone queries as admissible acceptance}
+
+Fix a finite relational schema. A world $\omega$ is a complete input instance
+$I_\omega$. A history $H$ corresponds to the set $J_H$ of base facts that have
+been revealed so far; the revelation adversary may delay facts but never reveal
+false ones, so each $I_\omega$ in $\Omega(H)$ extends $J_H$.
+
+Let $Q$ be a positive (negation-free) query with monotone semantics: if
+$J \subseteq I$ then $Q(J) \subseteq Q(I)$. Consider the irreversible action
+``emit tuple $t$ as part of the answer to $Q$''.
+
+The safety contract is: whenever we emit $t$ at history $H$, $t$ must belong to
+$Q(I_\omega)$ for every world $\omega \in \Omega(H)$. Equivalently,
+$\Omega_{\mathsf{bad}}$ consists of worlds where $t \notin Q(I_\omega)$.
+
+\begin{proposition}[Monotone queries admit coordination-free acceptance]
+If $t \in Q(J_H)$ for a history $H$, then emitting $t$ at $H$ is admissible
+for $Q$ under adversarial revelation.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+Let $H$ be such that $t \in Q(J_H)$, and let $\omega \in \Omega(H)$ with
+instance $I_\omega$. By construction $J_H \subseteq I_\omega$, so by
+monotonicity $Q(J_H) \subseteq Q(I_\omega)$ and hence $t \in Q(I_\omega)$.
+Thus $\Omega_{\mathsf{bad}}$ is empty for action ``emit $t$ at $H$'', and the
+epistemic admissibility condition of \S\ref{sec:admissibility} holds with
+zero risk.
+\end{proof}
+
+This recovers the CALM line of results: for monotone queries, a coordination-free evaluator that emits tuples as soon as they
+are derivable from its current information state is safe under worst-case revelation.
+
+\subsubsection{Non-monotone negation and stratification as pruning}
+
+Negation breaks this guarantee. Consider the Boolean query
+\texttt{Q() :- !R()}
+which asks whether relation $R$ is empty. Worlds are complete instances
+$I_\omega$; a history $H$ with $J_H = \varnothing$ is compatible with both
+worlds where $R$ is truly empty and worlds where $R$ contains an unseen fact.
+Under an adversary that may always delay additional $R$-facts, any extension of
+$H$ that still omits them leaves these worlds indistinguishable.
+
+From the admissible-histories perspective, $Q$ is a decision about whether to
+emit ``true''. The safe worlds are those with empty $R$; unsafe worlds are
+those with a hidden $R$-fact. At history $H$ with $J_H=\varnothing$, the
+knowledge set $\Omega(H)$ contains both safe and unsafe worlds, and no
+revelation policy that allows $R$-facts to arrive indefinitely can separate
+them. By Lemma~\ref{lem:indist-schema}, any strategy that is required to
+eventually decide between emitting ``true'' and not emitting it on all
+admissible runs must either risk being wrong or prune runs so that some never
+reach $H$.
+
+Stratified negation can be read as making that pruning explicit. In a
+\emph{stratified Datalog or logic program}, negative dependencies refer only to
+lower strata whose derivations are complete; this is the standard semantics
+used to keep non-monotone dependencies well-founded. Operationally, this is
+enforced by a revelation policy that \emph{seals} lower-stratum predicates
+before evaluating negation: once the stratum containing $R$ is sealed, the
+knowledge set no longer mixes worlds that differ on $R$, and the emptiness test
+becomes admissible.
+
+From the admissible-histories perspective, ``sealing a stratum'' is exactly the
+act of pruning histories until every world in $\Omega(H)$ agrees on all facts
+for predicates in that stratum. Stratified evaluation proceeds by
+iterating this move from lower to higher strata, mirroring how our revelation
+policies in \S\ref{sec:policies} restrict which information states can be
+reached before an irreversible decision.
+
+\begin{definition}[Sealed stratum]
+\label{def:sealed-stratum}
+Let $S$ be a set of predicates forming a stratum. An information state $[H]$ is
+\emph{sealed for $S$} if for all worlds $\omega_1,\omega_2 \in \Omega(H)$, the
+restriction of their instances to $S$ coincides. Equivalently, any two worlds
+in $\Omega(H)$ agree on all facts whose predicates lie in $S$.
+\end{definition}
+
+In these terms, a stratified emptiness test like $Q() \!:{\,-}\; \neg R()$ is
+only evaluated at information states sealed for the stratum containing $R$;
+once sealed, the decision boundary for $Q$ is no longer epistemically
+ambiguous.
+
+Here we return to the classic distributed-systems setting of Running Example~A.
+A world $\omega$ fixes an entire asynchronous execution.
+A history $H$ corresponds to a finite prefix of local views.
+The classic indistinguishability relation is exactly: $\omega_1,\omega_2$ are indistinguishable at $H$ iff both lie in $\Omega(H)$.
+
+\begin{corollary}[Epistemic form of coordinated-attack / FLP]
+\label{cor:epistemic-flp}
+Under a worst-case delay adversary, no strategy can guarantee safe acceptance in all admissible executions without pruning information states.
+\end{corollary}
+
+\paragraph{Distributed-systems takeaways: where to ``pay'' for progress.}
+
+The dictionary in \S\ref{sec:dict} suggests a clean separation:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Epistemic cause:} the adversary can keep the system in an information state where safe/unsafe worlds remain indistinguishable (Lemma~\ref{lem:indist-schema}).
+  \item \textbf{Operational payment:} to make progress, you either (i) strengthen assumptions (partial synchrony, failure detectors, fairness), or (ii) add mechanisms that enforce equivalent restrictions (timeouts, quorums, certificates).
+  \item \textbf{Semantic question:} what is the weakest restriction (least pruning) that makes acceptance admissible with risk $\le \delta$?
+\end{itemize}
+
+This reframes ``coordination vs.\ availability'' as a statement about reachability in the refinement order:
+coordination is the mechanism by which you enforce that epistemically dangerous information states are not reachable.
+
+% ------------------------------------------------------------
+\subsection{Exemplar III: optimization---gating as epistemic control}
+\label{sec:exemplar-III}
+
+Now we reuse the same semantics in Running Example~B, treating \emph{update
+acceptance} and \emph{deployment/early stopping} as irreversible actions, and
+interpreting classical ``optimization tricks'' as revelation/pruning policies.
+
+In this optimization instantiation, the history $(H_t)$ is the filtration
+generated by stochastic gradient or metric observations, and admissibility is
+defined with respect to a family of data-generating processes (or loss
+landscapes) consistent with those observations and the sampling/noise model.
+
+\subsubsection{Deterministic line search as admissible acceptance}
+
+Fix a differentiable objective $f$ and consider a standard gradient method
+with backtracking line search along direction $d_t=-\nabla f(x_t)$. A world
+$\omega$ fixes the objective $f_\omega$ and initialization; a history $H_t$
+records the iterates and observed function values up to time $t$, and the
+knowledge set $\Omega(H_t)$ consists of objectives consistent with those
+observations.
+
+The irreversible action at step $t$ is to \emph{accept} a candidate update
+$x_{t+1}=x_t+\alpha_t d_t$. The safety contract for deterministic line search
+is the Armijo condition~\cite{armijo1966}
+\[
+  f_\omega(x_{t+1}) \le f_\omega(x_t) + c\,\alpha_t \nabla f_\omega(x_t)^{\mathsf{T}}d_t
+\]
+for some fixed $c\in(0,1)$, i.e., the objective does not increase too much.
+
+In admissible-histories terms, the unsafe worlds are those in which this
+inequality fails at $(x_t,\alpha_t)$; the Armijo backtracking rule is a
+strategy that, given $H_t$, searches over candidate $\alpha_t$ until the
+observed function values certify that all worlds in $\Omega(H_t)$ satisfy
+the condition. At the resulting information state, the update is admissible:
+no world consistent with the observations can witness a violation of the
+contract.
+
+To see the indistinguishability lemma at work, let $f_\mathsf{safe}$ and
+$f_\mathsf{unsafe}$ coincide in value and gradient at $x_t$, but disagree on how
+quickly they drop along direction $d_t$. For a step size $\alpha$, suppose the
+Armijo inequality holds for $f_\mathsf{safe}$ but fails for $f_\mathsf{unsafe}$. Before
+observing $f(x_t+\alpha d_t)$, the worlds $(f_\mathsf{safe},f_\mathsf{unsafe})$ remain
+indistinguishable at $H_t$; any strategy that must accept or reject $\alpha$
+based only on $H_t$ faces the same safe/unsafe mix as in
+Lemma~\ref{lem:indist-schema}. Backtracking line search prunes this trap by
+refusing to commit at $H_t$: it extends the history with additional evaluations
+until the remaining candidate step sizes are certified safe for all objectives
+in $\Omega(H_t)$.
+
+This is the optimization analogue of the monotone-query exemplar: as long as we
+can enforce a monotone potential condition (here, non-increase of $f$ along the
+chosen direction) at each accepted step, acceptance is admissible without
+global coordination.
+
+\paragraph{Adversary weakening.}
+
+\begin{theorem}[Adversary weakening enlarges admissibility]
+\label{thm:adversary-weakening}
+Let $\mathcal{D}_1$ and $\mathcal{D}_2$ be two adversary distributions such that $\mathcal{D}_2$ is a restriction of $\mathcal{D}_1$.
+Let $\Pi_{\mathcal{D}_i}(H)$ denote the set of world distributions consistent with $\Omega(H)$ when revelations are governed by adversary $\mathcal{D}_i$.
+Then any information state admissible under $\mathcal{D}_1$ with risk tolerance $\delta$ is also admissible under $\mathcal{D}_2$ with the same $\delta$.
+\end{theorem}
+
+\paragraph{Worked example: random restarts as admissible acceptance.}
+
+\begin{proposition}[Random restarts yield bounded-risk admissible acceptance]
+\label{prop:restarts-admissible}
+Under a two-basin setup with restart mass $q(\mathcal{B}_g)=p_g>0$, $K$ independent restarts yield unsafe acceptance probability at most $(1-p_g)^K$.
+\end{proposition}
+
+\paragraph{Tightening: representation reduces the restart budget.}
+
+\begin{corollary}[Representation reduces restart complexity]
+\label{cor:restart-budget}
+If a refined observation enables a guard with precision $\beta$, then choosing
+$K \ge \left\lceil \frac{\log \delta}{\log(1-\beta)} \right\rceil$ suffices for $\delta$-safe acceptance.
+\end{corollary}
+
+\paragraph{Where supermartingales fit.}
+
+\S\ref{sec:supermartingale} is the natural place to reconnect to the earlier ``distributional monotonicity'' story.
+In optimization terms, supermartingale descent provides a principled template for \emph{gates as stopping times}:
+deploy/stop when $V_t$ crosses a threshold, justified by optional stopping under appropriate conditions.
+
+From this paper's point of view, the important punchline is structural:
+\begin{quote}
+\emph{A stopping/deployment gate is a pruning policy on information states; supermartingale descent is a distributional monotonicity condition that makes such pruning safe.}
+\end{quote}
+Taken together, these mechanisms show that optimization gating is best understood as epistemic control over admissible histories.
+
+% ============================================================
+\section{Open problems and research directions}
+\label{sec:open-problems}
+
+\subsection{Foundational hypotheses}
+
+\paragraph{Irreversibility and approximate common knowledge.}
+Irreversible decisions under probabilistic safety contracts seem to require a
+form of shared epistemic certainty about safety under the relevant adversary
+model.
+Exemplar~I isolates this requirement abstractly, while Exemplars~II and~III
+instantiate it in distributed coordination and optimization respectively. The
+optimization examples show that admissibility failure---and the need for
+stratification-like mechanisms---arises even in single-threaded systems,
+reinforcing that the phenomenon is semantic rather than concurrent.
+
+\begin{conjecture}[Irreversibility requires approximate common knowledge]
+Irreversible decisions under probabilistic safety contracts require (at least) approximate common knowledge of a safety predicate under the relevant adversary model.
+\end{conjecture}
+
+\begin{conjecture}[Adversary weakening expands admissibility]
+For fixed safety contract, weakening the adversary (from worst-case to bounded or distributional) expands the set of admissible histories and reduces the minimal pruning required.
+\end{conjecture}
+
+\subsection{Structural questions}
+
+\paragraph{Minimal revelation policies.}
+Admissibility depends not just on the existence of a revelation policy, but on
+its minimality: how much epistemic collapse is actually required to make
+irreversible actions safe?
+Characterizing minimal revelation policies for given safety contracts and
+adversary models would unify isolation levels, quorum systems, and gating
+mechanisms under a single optimality criterion grounded in epistemic collapse.
+
+\begin{conjecture}[Minimal revelation policy]
+For any safety contract and adversary model, there exists a minimal revelation policy sufficient for admissibility, and stronger policies can be characterized as over-approximate epistemic collapse.
+\end{conjecture}
+
+\subsection{Cross-domain design principles}
+
+A central message of this paper is that many techniques traditionally viewed
+as algorithmic heuristics in optimization—such as restarts, projection, and
+trust regions—can be understood as admissibility-enforcing coordination
+mechanisms. This perspective suggests a bidirectional transfer of ideas:
+database mechanisms for managing epistemic uncertainty (e.g., multiversioning,
+certification, guarded release) can inspire new optimization algorithms, while
+information-theoretic tools from optimization may help quantify epistemic
+efficiency in databases and distributed systems. We view these directions as
+consequences of the framework rather than additional semantic primitives.
+
+% \subsection{Hybrid design: budgeting epistemic risk across systems and optimization}
+
+% A recurring theme in this paper is that admissibility is rarely binary in
+% practice. Real systems operate under probabilistic safety contracts and
+% distributional assumptions, and must continuously trade off epistemic risk
+% against latency, throughput, or progress. This suggests a broader research
+% direction that goes beyond semantics toward \emph{hybrid design}: systems that
+% explicitly budget, allocate, and control epistemic risk across both data
+% management and optimization components.
+
+% \paragraph{Controlled inconsistency as a design parameter.}
+% Work such as Probabilistically Bounded Staleness (PBS) demonstrates empirically
+% that many applications tolerate bounded inconsistency. From the admissible
+% histories perspective, PBS can be reinterpreted as a revelation policy that
+% intentionally weakens the adversary in exchange for performance.
+% An open direction is to elevate this idea from an observational metric to a
+% first-class design space: systems that proactively choose how much epistemic
+% ambiguity to allow, and when, in order to satisfy a probabilistic relaxation of admissibility
+% contracts.
+
+% \paragraph{Risk-aware commitment and staged irreversibility.}
+% Many modern pipelines---canary deployments, staged rollouts, feature flags,
+% and escrow-style transactions---already support intermediate forms of
+% commitment that expose the system to bounded risk before full irreversibility.
+% These mechanisms can be viewed as graded admissibility checks, where actions
+% are committed at different confidence levels with different rollback or
+% containment costs.
+% A promising direction is to formalize such pipelines as sequences of
+% admissibility tests, explicitly trading risk, observability, and cost at each
+% stage.
+
+% \paragraph{Optimization-inspired mechanisms for managing epistemic choice.}
+% Finally, the analogy with non-convex optimization suggests importing techniques
+% that manage uncertainty through diversification and delayed commitment.
+% For example, multiversion timestamp ordering (MVTO) defers the choice of a
+% single history by maintaining multiple consistent versions in parallel.
+% An intriguing open question is whether analogous techniques---maintaining
+% multiple candidate optimization trajectories, representations, or evaluation
+% views before committing---can yield new algorithms that better navigate
+% epistemically ambiguous regions such as saddle points or noisy plateaus.
+
+% Together, these directions point toward systems that do not merely avoid
+% inconsistency or non-convexity, but \emph{actively manage epistemic budget}:
+% deciding where uncertainty is acceptable, where it must be collapsed, and how
+% much risk is tolerable at each irreversible decision point.
+
+
+
+% ============================================================
+\section{Conclusion}
+
+This paper argues that coordination in distributed data systems and gating in
+non-convex optimization are not merely analogous, but share a common semantic
+core. Both arise from the same necessity: making irreversible decisions under
+partial, adversarially revealed information. When the information available at a
+decision point does not rule out worlds requiring different actions for safety,
+some histories must be pruned. By formulating this problem in terms of
+admissible histories, we separate epistemic causes from operational mechanisms:
+classical impossibility results in distributed computing emerge as failures of
+admissibility under worst-case revelation (Exemplar~II), while optimization
+techniques such as line search, projection, restarts, and stochastic descent
+appear as methods for restoring admissibility by enforcing monotonicity,
+weakening adversaries, or refining observations (Exemplar~III).
+
+\paragraph{What this gives back.}
+For the database theory community, this work offers a uniform semantic
+language for reasoning about isolation, visibility, and agreement, and
+suggests a principled way to incorporate distributional adversaries,
+probabilistic safety contracts, and representation choices into analysis.
+For optimization and learning, the same framework explains why gating
+mechanisms are necessary even in sequential algorithms and why non-convex
+robustness often requires the same kinds of restrictions studied in databases
+and distributed systems. This shows that admissibility failure is not a
+concurrency phenomenon, but an information phenomenon: it offers a semantic
+account of algorithmic ``tricks''—restraints on progress that are rarely made
+explicit in optimization theory—and situates them within a broader theory of
+admissibility, made concrete by the gating exemplars in Exemplar~III.
+
+\paragraph{Looking forward.}
+Historically, database theory provided the semantic foundations for transactions,
+isolation, and consistency in data systems. We believe a similar opportunity
+exists here: to develop semantics-first tools for reasoning about irreversible
+decisions in optimization and learning under partial information, informed by
+decades of work on monotonicity, visibility, and impossibility.
+
+From this perspective, admissible histories suggest a hybrid design space that
+reasons about data visibility and optimization under probabilistic risk.
+Probabilistic admissibility provides a semantic foundation for mechanisms such
+as probabilistically bounded staleness~\cite{bailis2012pbs} and "stochastic
+escrow" transactions, which are widely used in practice but lack a clean
+declarative characterization. Multiversion deferral of choice (\S\ref{sec:mv-admissibility})
+points toward systems that explicitly budget epistemic risk rather than merely
+avoiding it. Developing principled mechanisms for allocating this
+budget---deciding when to wait, when to diversify, and when to commit---appears
+to be a natural next step, drawing on database semantics and non-convex optimization.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+% ============================================================
+\appendix
+
+\section{A canonical admissibility gate: sequential likelihood-ratio pruning}
+\label{app:sprt}
+
+We illustrate that admissible histories can yield concrete \emph{optimal} gating
+rules in standard sequential settings, not just a retrospective interpretation.
+We assume only basic familiarity with gradient descent and conditional expectation;
+all notation here is chosen to mirror the ‘world / history / adversary’ setup used
+for admissible histories in the main text.
+
+\paragraph{Setup.}
+Let the world be binary $\Omega=\{\omega_g,\omega_b\}$ (``good'' vs.\ ``bad'').
+At each time $t$ an observation $Y_t$ is revealed; conditioned on the world, the
+observations are i.i.d.\ with known densities $p_g$ (under $\omega_g$) and $p_b$
+(under $\omega_b$), both absolutely continuous with respect to a common measure.
+A history is $H_t=(Y_1,\ldots,Y_t)$.
+
+The irreversible action is $\mathsf{Accept}$ (commit/deploy), and the safety
+contract is a Type-I style bound:
+\[
+\Prob_{\omega_b}\!\left[ \text{$\mathsf{Accept}$ occurs} \right] \le \delta.
+\]
+(Equivalently, acceptance is required to be $\delta$-safe in the bad world.)
+
+Define the likelihood ratio process
+\[
+L_t \triangleq \prod_{i=1}^t \frac{p_g(Y_i)}{p_b(Y_i)}.
+\]
+
+\begin{lemma}[Likelihood-ratio supermartingale]
+\label{lem:lr-supermart}
+Under $\omega_b$, $(L_t)_{t\ge 0}$ is a nonnegative martingale with respect to
+the filtration generated by the observations (hence also a supermartingale).
+\end{lemma}
+
+\begin{theorem}[Admissibility boundary $\Rightarrow$ optimal stopping gate (SPRT form)]
+\label{thm:sprt-admissible}
+Fix $\delta\in(0,1)$. Consider stopping rules $\tau$ that (i) are stopping times
+with respect to the observation filtration and (ii) trigger $\mathsf{Accept}$
+at time $\tau$.
+Among all such rules satisfying the safety contract
+$\Prob_{\omega_b}[\tau<\infty]\le \delta$,
+the threshold rule
+\[
+\tau^\star \triangleq \inf\{t\ge 1 : L_t \ge 1/\delta\}
+\]
+is feasible, and (under mild regularity conditions) minimizes
+$\E_{\omega_g}[\tau]$ up to constant-factor optimality; in the classical simple-vs-simple
+setting it is optimal in Wald's sense (minimizes expected sample size among tests
+meeting the error constraint).
+\end{theorem}
+
+\paragraph{Interpretation in admissible-histories terms.}
+The gate $\tau^\star$ prunes precisely the information states whose evidence
+fails to certify admissibility: acceptance becomes admissible exactly when the
+history enters the ``upper set'' $\{[H_t] : L_t \ge 1/\delta\}$.
+Lemma~\ref{lem:lr-supermart} provides the distributional monotonicity invariant
+ensuring that this pruning preserves the target risk bound, while
+Theorem~\ref{thm:sprt-admissible} shows that (in this canonical setting) the
+resulting admissibility-enforcing pruning rule is not merely sensible but
+sample-efficient.
+
+\begin{proof}[Proof sketch of Lemma~\ref{lem:lr-supermart}]
+By definition,
+$\E_{\omega_b}[L_{t+1}\mid \mathcal{F}_t]
+= L_t \cdot \E_{\omega_b}\!\left[\frac{p_g(Y_{t+1})}{p_b(Y_{t+1})}\right]
+= L_t \int \frac{p_g(y)}{p_b(y)} p_b(y)\,dy
+= L_t$.
+Nonnegativity is immediate, so $(L_t)$ is a martingale (hence a supermartingale).
+\end{proof}
+
+\begin{proof}[Proof sketch of Theorem~\ref{thm:sprt-admissible}]
+Feasibility follows from Ville's inequality / optional stopping for
+nonnegative supermartingales:
+$\Prob_{\omega_b}[\sup_t L_t \ge 1/\delta] \le \delta$,
+so $\Prob_{\omega_b}[\tau^\star<\infty]\le \delta$.
+Optimality is the classical Wald/SPRT statement: among sequential tests for a
+simple-vs-simple hypothesis pair with specified error tolerance, the likelihood-ratio
+threshold test minimizes expected sample size under the alternative (subject to
+mild regularity). Here it is exactly ``accept when admissible'' under a
+likelihood-ratio admissibility functional.
+\end{proof}
+
+\paragraph{Connection to multiversion deferral.}
+The theorem above can be read as formalizing a principle long familiar in
+database systems: when admissibility cannot be established under a single
+linearized history, one may defer commitment by maintaining multiple candidate
+continuations. Multiversion timestamp ordering (MVTO) embodies this idea by
+preserving several consistent versions of state, allowing execution to proceed
+without prematurely selecting a single serialization. In the present setting,
+the supermartingale condition ensures that admissibility is preserved across a
+set of alternative information states, while pruning corresponds to discarding
+versions whose continuation would violate the risk bound. From this perspective,
+MVTO-style multiversioning appears as a concrete mechanism for implementing
+admissible stopping or acceptance rules by postponing epistemic collapse until
+sufficient evidence accumulates to safely select among alternatives. This
+suggests a design space in which optimization algorithms, like database
+schedulers, may trade space and parallelism for reduced epistemic risk by
+explicitly representing and managing multiple candidate futures.
+
+
+\section{A Database Theorist’s Guide to Optimization Concepts}
+\label{app:pods-optimization}
+
+This appendix provides a brief translation guide between optimization
+terminology and the semantic notions used throughout the paper. Its purpose is
+not to survey optimization, but to make clear how familiar database-theoretic concepts reappear
+in that setting.
+
+\subsection{Irreversible actions}
+
+In optimization and learning, several actions play the same semantic role as
+commit or agreement in databases and distributed systems:
+\begin{itemize}[leftmargin=*]
+  \item accepting a candidate step or update,
+  \item terminating an optimization run,
+  \item deploying a trained model,
+  \item certifying convergence or feasibility.
+\end{itemize}
+Each is irreversible in the sense relevant here: once taken, the system cannot
+retract the decision without restarting or incurring significant cost.
+
+\subsection{Observation and adversaries}
+
+Optimization algorithms do not observe the true objective or data distribution
+directly. Instead, they receive partial observations such as gradients, losses,
+or validation metrics, often corrupted by noise or delay. From the admissible
+histories perspective:
+\begin{itemize}[leftmargin=*]
+  \item the \emph{world} fixes the true objective, data, and initialization;
+  \item a \emph{history} records the sequence of observed gradients or metrics;
+  \item an \emph{adversary} controls which observations are revealed and when,
+    subject to assumptions (e.g., bounded variance, independence, or mixing).
+\end{itemize}
+Worst-case analysis corresponds to an adversary that may choose any observation
+sequence consistent with the history; stochastic assumptions weaken this
+adversary.
+
+\subsection{Monotonicity and descent}
+
+Optimization analyses typically rely on a potential or Lyapunov function
+$V$—often the objective value itself—and prove inequalities of the form
+$V_{t+1} \le V_t$ or $\E[V_{t+1} \mid \mathcal{F}_t] \le V_t$. In this paper’s
+language, these are monotonicity conditions on information states under a
+preorder induced by $V$.
+
+When such monotonicity cannot be guaranteed under all admissible continuations,
+algorithms introduce gates:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Line search / trust regions:} reject steps that would violate
+    monotonicity.
+  \item \textbf{Projection:} forbid transitions outside a safe region.
+  \item \textbf{Restarts:} reset the information state to escape epistemically
+    ambiguous regions.
+\end{itemize}
+These mechanisms are instances of pruning inadmissible histories.
+
+\subsection{Supermartingales and stopping}
+
+We briefly recall the standard probabilistic definition.
+
+Let $(\Omega,\mathcal{F},\Prob)$ be a probability space and let
+$(\mathcal{F}_t)_{t \ge 0}$ be a filtration: an increasing family of
+"information sets" $\mathcal{F}_t \subseteq \mathcal{F}$ describing what is
+known by time $t$. Database readers can think of $\mathcal{F}_t$ as the
+growing information state (knowledge set) over time, and a stopping time as a
+revelation policy that decides when to stop based only on information revealed
+so far.
+
+A sequence of integrable random
+variables $(V_t)_{t \ge 0}$ adapted to $(\mathcal{F}_t)$ is a
+\emph{supermartingale} if, for all $t$, we have
+\[
+  \E[\,V_{t+1} \mid \mathcal{F}_t\,] \le V_t \quad \text{almost surely}.
+\]
+
+In stochastic settings, monotonicity is often expressed in expectation via
+such supermartingales. Optional stopping theorems justify rules such as
+``stop when $V_t$ falls below a threshold.'' From our perspective:
+\begin{itemize}[leftmargin=*]
+  \item the stopping rule is a pruning policy on histories, implementable as
+        a stopping time with respect to $(\mathcal{F}_t)$;
+  \item the supermartingale condition ensures that this pruning preserves
+        admissibility by preventing risk from increasing in expectation along
+        admissible continuations.
+\end{itemize}
+This is the distributional analog of coordination-free monotonicity in database semantics.
+
+\subsection{Summary}
+
+For database theorists, the key takeaway is that optimization algorithms implicitly
+solve the same epistemic problem as coordination protocols. They differ not in
+kind, but in substrate: gradients replace messages, descent replaces visibility,
+and stochastic assumptions replace synchrony. The admissible-histories framework
+provides a common semantic language in which these differences become secondary.
+
+% ============================================================
+\section{A Two-Basin Gradient Descent Example}
+\label{app:twobasin}
+
+This appendix instantiates the admissible-histories setup on a simple non-convex
+gradient-descent example with two basins. The goal is not to analyze a realistic
+optimizer, but to make concrete how ``worlds, histories, adversaries, and
+admissibility'' look in a minimal non-convex setting.
+
+\subsection{Worlds, histories, and adversary}
+
+Consider a one-dimensional parameter $x \in \mathbb{R}$ and a loss surface with two
+local minima: a ``good'' basin around $x_\mathsf{good}$ and a ``bad'' basin around
+$x_\mathsf{bad}$. For concreteness, think of a double-well potential with
+different depths, but the precise functional form will not matter.
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Worlds.} A world $\omega \in \Omega$ fixes the true loss surface and
+    initialization: it determines which basin is globally acceptable (e.g.,
+    $x_\mathsf{good}$ has low risk and $x_\mathsf{bad}$ fails the safety contract),
+    the initial point $x_0$, and the noise pattern affecting gradient or loss
+    observations.
+  \item \textbf{Histories.} A history up to time $t$ is
+    $H_t = ((x_0,\ell_0), (x_1,\ell_1), \ldots, (x_t,\ell_t))$, where
+    $x_k$ is the iterate and $\ell_k$ is an observed loss or validation metric
+    (possibly noisy) at time $k$.
+  \item \textbf{Adversary.} The adversary controls which observations are revealed
+    at each step, subject to whatever stochastic or bounded-noise assumptions we
+    impose. Under worst-case revelation, the adversary may choose any sequence of
+    observation noises consistent with the current history and the world.
+\end{itemize}
+
+The knowledge set $\Omega(H_t)$ collects all worlds whose trajectories and
+observations could have produced the history $H_t$. In a two-basin landscape,
+early histories that see only modest descent from $x_0$ may be compatible with
+worlds in which the iterate is sliding into the good basin and worlds in which
+it is sliding into the bad basin; noise can keep these possibilities
+indistinguishable for many steps.
+
+\subsection{Irreversible action and admissibility}
+
+Suppose the irreversible action $a$ is to \emph{deploy the current iterate}
+as a model: once deployed, rolling back or retraining is costly. We take the
+safety contract to be that deployed models must achieve risk below a threshold
+on all admissible worlds, up to a tolerance $\delta$.
+
+Let $\Omega_\mathsf{bad} \subseteq \Omega$ be the set of worlds in which deploying
+the current iterate from the bad basin would violate this risk contract. As in
+the main text, we write $\Pi(H_t)$ for the set of distributions over worlds that
+are consistent with $\Omega(H_t)$ and the adversary model. Deployment at history
+$H_t$ is \emph{epistemically admissible} if
+\[
+  \sup_{\pi \in \Pi(H_t)} \Prob_{\omega \sim \pi}[\omega \in \Omega_\mathsf{bad}] \le \delta.
+\]
+Intuitively: even under the worst distribution over remaining possibilities,
+the probability that we are in a bad-basin world is at most $\delta$.
+
+In a two-basin setting, early histories often mix good- and bad-basin worlds in
+$\Omega(H_t)$ in a way that no allowed refinement can separate: noisy gradients
+and losses from the two basins may be indistinguishable for a long time. Such
+histories are exactly the \emph{epistemic admissibility traps} of the main
+paper: they mix worlds that require different irreversible actions (deploy vs.
+do not deploy), and no admissible further observation is guaranteed to resolve
+the ambiguity.
+
+\subsection{A simple gate: line search as admissibility test}
+
+To see how standard optimization machinery appears as an admissibility gate,
+consider a basic descent update $x_{t+1} = x_t - \alpha_t g_t$, where $g_t$ is a
+stochastic gradient and $\alpha_t$ is a step size. A classical Armijo-style line
+search accepts a candidate step only if
+\[
+  \ell_{t+1} \le \ell_t - c \, \alpha_t \, \lVert g_t \rVert^2
+\]
+for some constant $c>0$; otherwise it rejects the step and shrinks $\alpha_t$.
+
+From the admissible-histories perspective, this test is a \emph{local}
+approximation to the admissibility condition above: we accept a step only at
+histories $H_t$ where the observed decrease in loss makes it implausible (under
+the assumed noise model) that we are drifting into the bad basin. Under
+standard smoothness and noise assumptions, such rules are often justified by
+supermartingale arguments showing that a suitable potential $V(H_t)$ (e.g.,
+expected suboptimality) does not increase in expectation.
+
+More explicitly, let $V_t = V(H_t)$ be a potential satisfying
+\[
+  \E[V_{t+1} \mid H_t] \le V_t
+\]
+whenever the line-search gate accepts the step. This is exactly the
+supermartingale-style \emph{distributional monotonicity} condition of
+Section~\ref{sec:supermartingale}. A deployment policy that only deploys when
+$V_t$ falls below a chosen risk threshold can then be read as an admissibility
+gate: it prunes histories until the knowledge set $\Omega(H_t)$ puts at most
+probability $\delta$ on bad-basin worlds.
+
+\subsection{Takeaway for database theorists}
+
+In this toy example, gradient descent with line search and a deployment gate is
+doing the same kind of work as coordination primitives in distributed systems:
+it maintains a process of knowledge refinement over worlds (loss landscapes and
+noise patterns), introduces gates that prevent transitions into unsafe
+information states, and only takes irreversible actions when the remaining
+worlds make the action admissible. The details differ—gradients instead of
+messages, noise assumptions instead of failure models—but the epistemic
+structure is the same one captured abstractly by admissible histories.
+
+\end{document}
